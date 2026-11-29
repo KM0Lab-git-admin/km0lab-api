@@ -73,6 +73,9 @@ async def tidy_demo(db: AsyncSession, *, apply: bool) -> TidyReport:
         report.notes.append("No está la población de demo. No se ha tocado nada.")
         return report
 
+    from app.services.demo_catalog import load_demo_shops
+
+    await load_demo_shops(db, demo, apply=apply, report=report)
     await _hide_test_shops(db, demo.id, apply, report)
     pilot = await set_pilot_points(db, demo, apply=apply)
     for change in pilot.changes:
@@ -84,10 +87,6 @@ async def tidy_demo(db: AsyncSession, *, apply: bool) -> TidyReport:
     await _merchant_panel(db, demo.id, apply, report)
     await _reward_images(db, demo.id, apply, report)
     await _count_demo_mark(db, demo.id, report)
-    report.notes.append(
-        "Logotipos de comercios: saltado. Falta que Albert elija las "
-        "imágenes (permiso de un comercio, propias, o un banco con licencia)."
-    )
     report.notes.append(
         "Demo Admin y Demo Merchant siguen en la lista de vecinos: la lista "
         "enseña a quien es vecino. Ocultarlos cambia una pantalla y va al prototipo."

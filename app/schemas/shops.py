@@ -34,8 +34,10 @@ class ShopOut(BaseModel):
     # Why its request was rejected. Null in the public card.
     review_note: str | None = None
     # The scan code. Null in every read that is not the shop's own or
-    # its admin's: whoever knows it can collect the visit from anywhere.
+    # its admin's, except the demonstration town: those shops that score
+    # already have a QR, and the app has to open it.
     qr_code: str | None
+    scan_url: str | None = None
     # Whether the shop has a QR, for readers that do not get the code.
     has_qr: bool = False
     is_fake: bool = False

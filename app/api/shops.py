@@ -20,7 +20,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.catalog.email_shop_review import ADMIN_NEW, APPROVED, RECEIVED, REJECTED
 from app.email import send_shop_invite_email, send_shop_review_email
-from app.demo import is_demo_postal_code, resolve_public_demo
+from app.demo import DEMO_TOWN_SLUG, is_demo_postal_code, resolve_public_demo
 from app.qa import is_qa_postal_code
 from app.deps import (
     assert_shop_scope,
@@ -118,6 +118,13 @@ async def _shop_out(
     has_hero = "hero" in kinds
     town = await db.get(Town, shop.town_id)
     data = ShopOut.model_validate(shop)
+    show_demo_qr = bool(
+        public
+        and shop.is_fake
+        and shop.qr_code
+        and town is not None
+        and town.slug == DEMO_TOWN_SLUG
+    )
     fb = fallback_lang or DEFAULT_LANG
     resolved = normalize_lang(lang) if lang else fb
     data.description = resolve_i18n(
@@ -133,7 +140,8 @@ async def _shop_out(
             "has_qr": bool(shop.qr_code),
             **(
                 {
-                    "qr_code": None,
+                    "qr_code": shop.qr_code if show_demo_qr else None,
+                    "scan_url": build_scan_url(shop.qr_code) if show_demo_qr else None,
                     "contact_email": "",
                     "tax_id": None,
                     "review_note": None,
