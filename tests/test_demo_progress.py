@@ -3,6 +3,7 @@
 from datetime import date
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.config import get_settings
@@ -222,3 +223,13 @@ async def test_a_real_invite_still_pays_the_inviter(db_session):
     assert get_settings().invite_person_points == 100
     view = await progress_view(db_session, inviter)
     assert view["completed"] is False
+
+
+async def test_survey_keeps_a_phone_only_when_contact_is_allowed():
+    from app.services.demo_progress import parse_survey
+
+    clean = parse_survey({**_ANSWERS, "phone": " 600000000 "}, contact_ok=True)
+    assert clean["phone"] == "600000000"
+    neighbour = {**_ANSWERS, "who": "Un veí o veïna", "phone": "600000000"}
+    with pytest.raises(HTTPException):
+        parse_survey(neighbour, contact_ok=True)

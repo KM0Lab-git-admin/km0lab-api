@@ -56,7 +56,15 @@ def parse_survey(payload: dict, *, contact_ok: bool) -> dict:
     """The six questions, with the options written in the questionnaire."""
     if not isinstance(payload, dict):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_survey")
-    unknown = set(payload) - {"who", "municipality", "rating", "liked", "would_use", "comment"}
+    unknown = set(payload) - {
+        "who",
+        "municipality",
+        "rating",
+        "liked",
+        "would_use",
+        "comment",
+        "phone",
+    }
     if unknown:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_survey")
     who = payload.get("who")
@@ -90,7 +98,12 @@ def parse_survey(payload: dict, *, contact_ok: bool) -> dict:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_survey")
     if contact_ok and who not in CONTACT_WHO:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_survey")
-    return {
+    phone = payload.get("phone", "")
+    if phone is None:
+        phone = ""
+    if not isinstance(phone, str) or len(phone.strip()) > 80:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_survey")
+    clean = {
         "who": who,
         "municipality": municipality.strip(),
         "rating": rating,
@@ -98,6 +111,9 @@ def parse_survey(payload: dict, *, contact_ok: bool) -> dict:
         "would_use": would,
         "comment": comment.strip(),
     }
+    if contact_ok and phone.strip():
+        clean["phone"] = phone.strip()
+    return clean
 
 
 async def progress_view(db: AsyncSession, user: User) -> dict:
