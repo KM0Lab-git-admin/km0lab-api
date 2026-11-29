@@ -21,12 +21,15 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.demo import DEMO_POSTAL_CODE, demo_enabled
-from app.models import Shop
+from app.demo import DEMO_POSTAL_CODE, demo_enabled, is_demo_player
+from app.deps import get_current_user
+from app.models import Shop, User
+from app.services.demo_progress import progress_view, save_survey, set_town, share
 from app.services.shop_qr import build_scan_url, render_qr_png
 from app.services.towns import get_postal_code
 
@@ -145,3 +148,67 @@ async def demo_qr_sheet(
         cards="\n".join(cards),
     )
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+class ShareIn(BaseModel):
+    kind: str = Field(pattern="^(friend|shop)$")
+
+
+class SurveyIn(BaseModel):
+    answers: dict
+    contact_ok: bool = False
+
+
+class TownIn(BaseModel):
+    demo_town_id: str
+
+
+async def _player(user: User = Depends(get_current_user)) -> User:
+    if not is_demo_player(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_demo")
+    return user
+
+
+@router.get("/progress")
+async def get_demo_progress(
+    user: User = Depends(_player),
+    db: AsyncSession = Depends(get_db),
+):
+    view = await progress_view(db, user)
+    await db.commit()
+    return view
+
+
+@router.post("/share")
+async def post_demo_share(
+    body: ShareIn,
+    user: User = Depends(_player),
+    db: AsyncSession = Depends(get_db),
+):
+    view = await share(db, user, body.kind)
+    await db.commit()
+    return view
+
+
+@router.post("/survey")
+async def post_demo_survey(
+    body: SurveyIn,
+    user: User = Depends(_player),
+    db: AsyncSession = Depends(get_db),
+):
+    view = await save_survey(
+        db, user, body.answers, contact_ok=body.contact_ok
+    )
+    await db.commit()
+    return view
+
+
+@router.patch("/progress")
+async def patch_demo_progress(
+    body: TownIn,
+    user: User = Depends(_player),
+    db: AsyncSession = Depends(get_db),
+):
+    view = await set_town(db, user, body.demo_town_id)
+    await db.commit()
+    return view

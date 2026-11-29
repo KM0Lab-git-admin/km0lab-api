@@ -657,15 +657,38 @@ class PointsTransaction(Base):
     town_id: Mapped[str | None] = mapped_column(
         String(32), ForeignKey("towns.id"), default=None, index=True
     )
-    type: Mapped[str] = mapped_column(
-        String(30)
-    )  # welcome | birthday | action | scan | redemption | refund | adjustment | invite_person | invite_business
+    type: Mapped[str] = mapped_column(String(30))
+    # welcome | birthday | action | scan | redemption | refund | adjustment
+    # invite_person | invite_business | demo_share_friend | demo_share_shop
+    # demo_survey
     points: Mapped[int] = mapped_column(Integer)  # +/-
     ref_id: Mapped[str | None] = mapped_column(String(32), default=None, index=True)
     description: Mapped[str | None] = mapped_column(String(255), default=None)
     is_fake: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), index=True
+    )
+
+
+class DemoProgress(Base):
+    """One row per demonstration account: what they have done of the five steps."""
+
+    __tablename__ = "demo_progress"
+
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    demo_town_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("towns.id", ondelete="SET NULL"), default=None
+    )
+    shared_friend_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    shared_shop_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    survey_answers: Mapped[dict | None] = mapped_column(JSON, default=None)
+    survey_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    contact_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now()
     )
 
 

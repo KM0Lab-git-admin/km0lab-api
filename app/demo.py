@@ -98,6 +98,20 @@ def is_demo_postal_code(postal_code: str | None) -> bool:
     return (postal_code or "").strip() == DEMO_POSTAL_CODE
 
 
+def is_demo_player(user) -> bool:
+    """A neighbour trying the demo, not a fixed account and not QA.
+
+    The fixed addresses and ``qa+…`` stay on the fake partition for
+    rehearsals. The five demo steps are only for someone who typed 00000.
+    """
+    email = (getattr(user, "email", "") or "").lower().strip()
+    if email in DEMO_EMAILS or is_qa_email(email):
+        return False
+    return bool(getattr(user, "is_fake", False)) and is_demo_postal_code(
+        getattr(user, "postal_code", None)
+    )
+
+
 def is_fake_postal_code(postal_code: str | None) -> bool:
     """Postal codes whose town lives on the ``is_fake`` partition."""
     return is_demo_postal_code(postal_code) or is_qa_postal_code(postal_code)
