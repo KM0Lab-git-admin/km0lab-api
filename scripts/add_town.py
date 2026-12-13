@@ -21,64 +21,93 @@ import asyncio
 from scripts._target import TARGETS, guard_write, point_at
 
 
-async def _run(name: str, postal_codes: list[str], entity_name: str, apply: bool) -> None:
+async def register_town(
+    db,
+    name: str,
+    postal_codes: list[str],
+    entity_name: str,
+    *,
+    apply: bool,
+    commit: bool = True,
+):
+    """Create the town if it is new. Repeatable: an existing one is returned."""
     from sqlalchemy import select
 
     from app.catalog.point_actions import DEFAULT_POINT_ACTIONS, ensure_town_point_actions
-    from app.db import SessionLocal
     from app.models import Town, TownPostalCode
+    from app.services.localities import ensure_default_locality
     from app.utils.slug import slugify
 
     slug = slugify(name)
-    async with SessionLocal() as db:
-        by_slug = (
-            await db.execute(select(Town).where(Town.slug == slug))
-        ).scalar_one_or_none()
-        taken = (
-            (
-                await db.execute(
-                    select(TownPostalCode).where(
-                        TownPostalCode.postal_code.in_(postal_codes)
-                    )
+    lines: list[str] = []
+    by_slug = (
+        await db.execute(select(Town).where(Town.slug == slug))
+    ).scalar_one_or_none()
+    taken = (
+        (
+            await db.execute(
+                select(TownPostalCode).where(
+                    TownPostalCode.postal_code.in_(postal_codes)
                 )
             )
-            .scalars()
-            .all()
         )
-        if by_slug is not None or taken:
-            if by_slug is not None:
-                print(f"  {name}: town '{slug}' already exists. Nothing to do.")
-            for row in taken:
-                print(f"  {name}: postal code {row.postal_code} already belongs to a town. Nothing to do.")
-            return
+        .scalars()
+        .all()
+    )
+    if by_slug is not None:
+        lines.append(f"  {name}: town '{slug}' already exists")
+        other = [row for row in taken if row.town_id != by_slug.id]
+        for row in other:
+            lines.append(
+                f"  {name}: postal code {row.postal_code} already belongs to a town"
+            )
+        return by_slug, lines
+    if taken:
+        for row in taken:
+            lines.append(
+                f"  {name}: postal code {row.postal_code} already belongs to a town"
+            )
+        return None, lines
 
-        print(f"  {name}: add town '{slug}' ({entity_name})")
-        print(f"  {name}: add postal codes {', '.join(postal_codes)} (primary {postal_codes[0]})")
-        print(f"  {name}: add {len(DEFAULT_POINT_ACTIONS)} default point actions")
-        if not apply:
-            print("  Nothing written: run again with --apply.")
-            return
+    lines.append(f"  {name}: add town '{slug}' ({entity_name})")
+    lines.append(
+        f"  {name}: add postal codes {', '.join(postal_codes)} (primary {postal_codes[0]})"
+    )
+    lines.append(f"  {name}: add {len(DEFAULT_POINT_ACTIONS)} default point actions")
+    if not apply:
+        lines.append("  Nothing written: run again with --apply.")
+        return None, lines
 
-        town = Town(
-            name=name,
-            slug=slug,
-            entity_name=entity_name,
-            entity_type="city_council",
-            contact_email="",
-            manager_name="",
-        )
-        db.add(town)
-        await db.flush()
-        for i, code in enumerate(postal_codes):
-            db.add(TownPostalCode(postal_code=code, town_id=town.id, is_primary=i == 0))
-        await db.flush()
-        # The town a resident sees: one locality named like the municipality.
-        from app.services.localities import ensure_default_locality
-
-        await ensure_default_locality(db, town)
-        created = await ensure_town_point_actions(db, town.id, is_fake=False)
+    town = Town(
+        name=name,
+        slug=slug,
+        entity_name=entity_name,
+        entity_type="city_council",
+        contact_email="",
+        manager_name="",
+    )
+    db.add(town)
+    await db.flush()
+    for i, code in enumerate(postal_codes):
+        db.add(TownPostalCode(postal_code=code, town_id=town.id, is_primary=i == 0))
+    await db.flush()
+    await ensure_default_locality(db, town)
+    created = await ensure_town_point_actions(db, town.id, is_fake=False)
+    if commit:
         await db.commit()
-        print(f"  {name}: written (id {town.id}, {created} actions)")
+    lines.append(f"  {name}: written (id {town.id}, {created} actions)")
+    return town, lines
+
+
+async def _run(name: str, postal_codes: list[str], entity_name: str, apply: bool) -> None:
+    from app.db import SessionLocal
+
+    async with SessionLocal() as db:
+        _town, lines = await register_town(
+            db, name, postal_codes, entity_name, apply=apply
+        )
+    for line in lines:
+        print(line)
 
 
 async def main(args: argparse.Namespace) -> None:

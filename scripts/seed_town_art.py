@@ -24,6 +24,56 @@ ART_DIR = Path(__file__).resolve().parent / "seed_media" / "towns"
 CONTENT_TYPES = {".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg"}
 
 
+def art_file_for(slug: str) -> Path | None:
+    for suffix in CONTENT_TYPES:
+        path = ART_DIR / f"{slug}{suffix}"
+        if path.is_file():
+            return path
+    return None
+
+
+async def seed_art_for_town(db, town, *, apply: bool) -> str:
+    """Load the header illustration of one town. Missing file is not an error."""
+    from sqlalchemy import select
+
+    from app.models import TownMedia
+
+    path = art_file_for(town.slug)
+    if path is None:
+        return (
+            f"  {town.name}: no illustration "
+            f"({ART_DIR / (town.slug + '.webp')}); it can be added later"
+        )
+    data = path.read_bytes()
+    row = (
+        await db.execute(
+            select(TownMedia).where(
+                TownMedia.town_id == town.id, TownMedia.kind == "art"
+            )
+        )
+    ).scalar_one_or_none()
+    if row is not None and row.data == data:
+        return f"  {town.name}: illustration up to date"
+    verb = "replace" if row is not None else "add"
+    if not apply:
+        return f"  {town.name}: would {verb} illustration ({len(data) // 1024} KB)"
+    if row is None:
+        db.add(
+            TownMedia(
+                town_id=town.id,
+                kind="art",
+                content_type=CONTENT_TYPES[path.suffix.lower()],
+                data=data,
+                byte_size=len(data),
+            )
+        )
+    else:
+        row.content_type = CONTENT_TYPES[path.suffix.lower()]
+        row.data = data
+        row.byte_size = len(data)
+    return f"  {town.name}: {verb} illustration ({len(data) // 1024} KB)"
+
+
 async def _run(apply: bool) -> None:
     from sqlalchemy import select
 
