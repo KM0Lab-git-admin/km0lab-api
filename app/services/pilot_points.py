@@ -318,6 +318,9 @@ async def set_pilot_points(
         )
     ).scalars().all()
     for reward in rewards:
+        if reward.demo_only:
+            report.unchanged += 1
+            continue
         new_name = RENAMED_REWARDS.get(plain_reward_name(reward.name))
         if new_name is not None:
             mark = _DEMO_MARK.match(reward.name)

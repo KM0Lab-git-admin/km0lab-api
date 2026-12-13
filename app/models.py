@@ -575,6 +575,8 @@ class Reward(Base):
     catalog_id: Mapped[str | None] = mapped_column(
         String(32), default=None, index=True
     )
+    # Only the demonstration sees and redeems this reward.
+    demo_only: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )
@@ -754,6 +756,10 @@ class Redemption(Base):
     )
     # delivery fields
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    ship_name: Mapped[str | None] = mapped_column(String(120), default=None)
+    ship_address: Mapped[str | None] = mapped_column(String(255), default=None)
+    ship_size: Mapped[str | None] = mapped_column(String(20), default=None)
+    ship_phone: Mapped[str | None] = mapped_column(String(40), default=None)
     requested_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )

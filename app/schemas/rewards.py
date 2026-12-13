@@ -30,6 +30,8 @@ class RewardOut(BaseModel):
     # switch it on and off (PATCH with nothing but ``status``).
     content_locked: bool = False
     catalog_id: str | None = None
+    demo_only: bool = False
+    redeemable: bool = True
     created_at: datetime
     updated_at: datetime
 

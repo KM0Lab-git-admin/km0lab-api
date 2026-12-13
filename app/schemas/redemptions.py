@@ -31,6 +31,10 @@ class RedemptionOut(BaseModel):
     amount_applied: str | None
     payment_id: str | None = None
     delivered_at: datetime | None
+    ship_name: str | None = None
+    ship_address: str | None = None
+    ship_size: str | None = None
+    ship_phone: str | None = None
     requested_at: datetime
     is_fake: bool = False
     events: list[RedemptionEventOut] = Field(default_factory=list)
@@ -42,6 +46,10 @@ class RedemptionCreate(BaseModel):
     reward_id: str
     shop_id: str | None = None
     amount: str | None = None
+    ship_name: str | None = Field(default=None, max_length=120)
+    ship_address: str | None = Field(default=None, max_length=255)
+    ship_size: str | None = Field(default=None, max_length=20)
+    ship_phone: str | None = Field(default=None, max_length=40)
 
 
 class RedemptionStatusUpdate(BaseModel):

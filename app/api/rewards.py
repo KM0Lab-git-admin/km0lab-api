@@ -3,13 +3,13 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.catalog.i18n import DEFAULT_LANG, normalize_lang, resolve_i18n
 from app.db import get_db
-from app.demo import resolve_public_demo
+from app.demo import is_demo_player, resolve_public_demo
 from app.deps import get_current_user, require_admin
 from app.models import Redemption, RedemptionEvent, Reward, RewardShop, Town, User
 from app.schemas import RewardCreate, RewardOut, RewardUpdate
@@ -56,9 +56,17 @@ def _catalog_locked() -> HTTPException:
     return HTTPException(status.HTTP_403_FORBIDDEN, detail=CATALOG_LOCKED)
 
 
-def _to_out(reward: Reward, lang: str, fallback_lang: str) -> RewardOut:
+def _to_out(
+    reward: Reward,
+    lang: str,
+    fallback_lang: str,
+    *,
+    viewer: User | None = None,
+) -> RewardOut:
     data = RewardOut.model_validate(reward)
     data.content_locked = _content_locked(reward.is_fake)
+    player = is_demo_player(viewer) if viewer is not None else False
+    data.redeemable = bool(reward.demo_only) if player else not reward.demo_only
     data.shop_ids = [rs.shop_id for rs in (reward.shops or [])]
     if reward.media is not None:
         data.image_url = media_public_path(reward.id, media_version(reward.media))
@@ -183,6 +191,7 @@ async def list_rewards_public(
                 Reward.town_id == postal.town_id,
                 Reward.is_fake.is_(use_demo),
                 Reward.status == "active",
+                Reward.demo_only.is_(False),
             )
             .order_by(Reward.created_at.desc())
         )
@@ -211,12 +220,20 @@ async def list_rewards(
         stmt = stmt.where(Reward.town_id == town_id)
     if user.has_role("resident") and not user.has_role("admin"):
         stmt = stmt.where(Reward.status == "active")
-    stmt = stmt.order_by(Reward.created_at.desc())
+    player = is_demo_player(user)
+    if not player:
+        stmt = stmt.where(Reward.demo_only.is_(False))
+    if player:
+        stmt = stmt.order_by(
+            desc(Reward.demo_only), Reward.points_required, Reward.created_at.desc()
+        )
+    else:
+        stmt = stmt.order_by(Reward.created_at.desc())
     rows = (await db.execute(stmt)).scalars().all()
     town = await db.get(Town, town_id) if town_id else None
     fallback = (town.default_lang if town else DEFAULT_LANG) or DEFAULT_LANG
     resolved = normalize_lang(lang) if lang else fallback
-    return [_to_out(r, resolved, fallback) for r in rows]
+    return [_to_out(r, resolved, fallback, viewer=user) for r in rows]
 
 
 @router.post("", response_model=RewardOut, status_code=status.HTTP_201_CREATED)

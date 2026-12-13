@@ -8,8 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import get_db
+from app.demo import is_demo_player
 from app.deps import get_current_user, require_admin, require_resident, resolve_acting_shop
-from app.models import Redemption, RedemptionEvent, Reward, Shop, User
+from app.models import DemoProgress, Redemption, RedemptionEvent, Reward, Shop, User
 from app.schemas import (
     RedemptionCreate,
     RedemptionOut,
@@ -41,20 +42,36 @@ def initial_status(flow: str) -> str:
     return "pending_use" if flow == "voucher_qr" else "requested"
 
 
-def _to_out(r: Redemption, shop: Shop | None = None) -> RedemptionOut:
+def _can_see_ship(viewer: User | None, redemption: Redemption) -> bool:
+    if viewer is None:
+        return False
+    if viewer.id == redemption.user_id:
+        return True
+    return viewer.has_role("admin") and viewer.town_id == redemption.town_id
+
+
+def _to_out(
+    r: Redemption, shop: Shop | None = None, *, viewer: User | None = None
+) -> RedemptionOut:
     out = RedemptionOut.model_validate(r)
-    if shop is None:
-        return out
-    return out.model_copy(
-        update={"shop_name": shop.name, "shop_address": shop.address}
-    )
+    updates: dict = {}
+    if shop is not None:
+        updates["shop_name"] = shop.name
+        updates["shop_address"] = shop.address
+    if not _can_see_ship(viewer, r):
+        updates.update(
+            ship_name=None, ship_address=None, ship_size=None, ship_phone=None
+        )
+    return out.model_copy(update=updates) if updates else out
 
 
-async def _out(db: AsyncSession, redemption: Redemption) -> RedemptionOut:
+async def _out(
+    db: AsyncSession, redemption: Redemption, *, viewer: User | None = None
+) -> RedemptionOut:
     shop = None
     if redemption.shop_id:
         shop = await db.get(Shop, redemption.shop_id)
-    return _to_out(redemption, shop)
+    return _to_out(redemption, shop, viewer=viewer)
 
 
 async def _pickup_shop(
@@ -175,6 +192,28 @@ async def create_redemption(
     if user.points < reward.points_required:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Insufficient points")
 
+    player = is_demo_player(user)
+    if reward.demo_only and not player:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Reward not available")
+    if player and not reward.demo_only:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="demo_only_prize")
+
+    ship_name = ship_address = ship_size = ship_phone = None
+    pickup_id = payload.shop_id
+    if player and reward.demo_only:
+        progress = await db.get(DemoProgress, user.id)
+        if progress is None or progress.completed_at is None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="demo_incomplete")
+        ship_name = (payload.ship_name or "").strip()
+        ship_address = (payload.ship_address or "").strip()
+        ship_size = (payload.ship_size or "").strip()
+        ship_phone = (payload.ship_phone or "").strip() or None
+        if not ship_name or not ship_address or not ship_size:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="shipping_required"
+            )
+        pickup_id = None
+
     flow = derive_flow(reward.type)
     code = await allocate_voucher_code(db) if flow == "voucher_qr" else None
     expires_at = await expiry_for(db, reward.town_id) if flow == "voucher_qr" else None
@@ -188,7 +227,11 @@ async def create_redemption(
         code=code,
         expires_at=expires_at,
         amount=payload.amount,
-        shop_id=await _pickup_shop(db, reward, payload.shop_id),
+        shop_id=await _pickup_shop(db, reward, pickup_id),
+        ship_name=ship_name,
+        ship_address=ship_address,
+        ship_size=ship_size,
+        ship_phone=ship_phone,
         is_fake=user.is_fake,
     )
     db.add(redemption)
@@ -224,7 +267,7 @@ async def create_redemption(
 
     await db.commit()
     redemption = await _load(db, redemption.id)
-    return await _out(db, redemption)  # type: ignore[arg-type]
+    return await _out(db, redemption, viewer=user)  # type: ignore[arg-type]
 
 
 @router.get("", response_model=list[RedemptionOut])
@@ -259,7 +302,7 @@ async def list_redemptions(
         stmt = stmt.join(Reward).where(Reward.type == reward_type)
     stmt = stmt.order_by(Redemption.requested_at.desc())
     rows = (await db.execute(stmt)).scalars().unique().all()
-    return [await _out(db, r) for r in rows]
+    return [await _out(db, r, viewer=user) for r in rows]
 
 
 async def _count_miss(db: AsyncSession, shop_id: str, exc: HTTPException) -> None:
@@ -313,7 +356,7 @@ async def validate_voucher(
     )
     await note_attempt(db, shop.id, success=True)
     redemption = await _load(db, redemption.id)
-    return await _out(db, redemption)  # type: ignore[arg-type]
+    return await _out(db, redemption, viewer=actor)  # type: ignore[arg-type]
 
 
 @router.patch("/{redemption_id}/status", response_model=RedemptionOut)
@@ -354,7 +397,7 @@ async def update_status(
     )
     await db.commit()
     redemption = await _load(db, redemption_id)
-    return await _out(db, redemption)  # type: ignore[arg-type]
+    return await _out(db, redemption, viewer=user)  # type: ignore[arg-type]
 
 
 @router.post("/{redemption_id}/use", response_model=RedemptionOut)
@@ -387,4 +430,4 @@ async def use_voucher(
     )
     await db.commit()
     redemption = await _load(db, redemption_id)
-    return await _out(db, redemption)  # type: ignore[arg-type]
+    return await _out(db, redemption, viewer=actor)  # type: ignore[arg-type]

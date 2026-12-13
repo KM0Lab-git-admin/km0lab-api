@@ -1,16 +1,19 @@
 """The demonstration from start to finish, as friends would try it.
 
 Albert's example (27-11-2026): someone does the demo with friends. They
-sign up, scan QRs, earn points and invite each other. Everything works
-except collecting the reward; and none of it reaches a real municipality.
+sign up, scan QRs, earn points and invite each other. They can collect the
+demo t-shirt, not a real-town prize; and none of it reaches a real
+municipality.
 """
 
+from datetime import datetime, timezone
 import re
 
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Shop, User
+from app.models import DemoProgress, Shop, User
+from app.services.demo_prize import prize_id, seed_demo_prize
 from app.services.pilot_points import set_pilot_points
 from app.services.shop_qr import ensure_shop_qr
 from tests._municipalities import API, admin_headers, catalog, malgrat
@@ -120,20 +123,44 @@ async def test_friends_do_the_whole_demo_and_nothing_leaks(
     cheapest = next(r for r in rewards if r["name"].endswith("Bono 5 €"))
     assert cheapest["points_required"] == 500  # 100 points = 1 EUR
 
-    # 5. Anna cannot afford it yet; with three more scans she redeems it.
+    # 5. The bono is on show, but a demo account cannot collect it.
     r = await client.post(
         f"{API}/redemptions", headers=anna["headers"], json={"reward_id": cheapest["id"]}
     )
     assert r.status_code >= 400
-    for code in codes[2:5]:
+    for code in codes[2:]:
         await client.post(
             f"{API}/scans", headers=anna["headers"], json={"qr_code": code}
         )
+    assert await _points(client, anna) == 700
     r = await client.post(
         f"{API}/redemptions", headers=anna["headers"], json={"reward_id": cheapest["id"]}
     )
+    assert r.status_code == 403
+    assert r.json()["detail"] == "demo_only_prize"
+
+    await seed_demo_prize(db_session, apply=True)
+    db_session.add(
+        DemoProgress(
+            user_id=anna["user"]["id"],
+            completed_at=datetime.now(timezone.utc),
+        )
+    )
+    await db_session.commit()
+    r = await client.post(
+        f"{API}/redemptions",
+        headers=anna["headers"],
+        json={
+            "reward_id": prize_id(),
+            "ship_name": "Anna Demo",
+            "ship_address": "Carrer del Mar 1, 08380 Malgrat de Mar",
+            "ship_size": "M",
+        },
+    )
     assert r.status_code == 201, r.text
-    assert await _points(client, anna) == 100
+    assert r.json()["shop_id"] is None
+    assert r.json()["ship_name"] == "Anna Demo"
+    assert await _points(client, anna) == 50
 
     # ── None of it exists for a real municipality ─────────────────────
     residents = (await client.get(f"{API}/residents", headers=malgrat_admin)).json()

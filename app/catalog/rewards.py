@@ -409,6 +409,8 @@ async def sync_catalog_rewards(
     matched: set[str] = set()
 
     for src in demo_rows:
+        if src.demo_only:
+            continue
         name = real_reward_name(src.name)
         rid = real_reward_id(town_id, name)
         reward = by_catalog.get(src.id)
