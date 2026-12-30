@@ -1,6 +1,9 @@
 """The demonstration tidy touches demo rows and leaves a real town alone."""
 
 from datetime import date
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
@@ -257,3 +260,22 @@ async def test_a_catalog_shop_keeps_every_offer_and_the_next_pass_is_quiet(
     assert not any(
         "oferta" in line or "promoción" in line for line in again.changes
     )
+
+
+@pytest.mark.filterwarnings("ignore:The test .* is marked with '@pytest.mark.asyncio'")
+def test_importing_tidy_demo_does_not_load_the_database():
+    root = Path(__file__).resolve().parents[1]
+    code = (
+        "import scripts.tidy_demo\n"
+        "import sys\n"
+        "assert 'app.config' not in sys.modules\n"
+        "assert 'app.db' not in sys.modules\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr

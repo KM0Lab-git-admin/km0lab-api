@@ -6,11 +6,12 @@ Usage (from repo root):
     python -m scripts.tidy_demo --apply
     python -m scripts.tidy_demo --target railway
     python -m scripts.tidy_demo --target railway --apply
+    python -m scripts.tidy_demo --target production --apply --confirm <base>
 
 Without --apply it only shows what it would change. --target railway is UAT
-and --apply against it only runs when someone asks to publish. It loads the
-ten demonstration businesses and a logo when the file is in
-scripts/seed_media/demo-shops.
+and --apply against it only runs when someone asks to publish. Production
+needs --confirm with the database name. It loads the ten demonstration
+businesses and a logo when the file is in scripts/seed_media/demo-shops.
 """
 
 from __future__ import annotations
@@ -18,11 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-from app.services.demo_catalog import DEMO_SCORING_SHOPS
 from scripts._target import TARGETS, guard_write, point_at
-
-# The three businesses that award points. The loader reads this same tuple.
-__all__ = ["DEMO_SCORING_SHOPS"]
 
 
 async def _run(args: argparse.Namespace) -> int:
