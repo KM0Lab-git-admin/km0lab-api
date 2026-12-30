@@ -8,9 +8,12 @@ from app.demo import DEMO_TOWN_SLUG
 from app.models import Promotion, Shop, Town
 from app.services.demo_catalog import (
     DEMO_SCORING_SHOPS,
+    OfferCsvError,
+    _OFFERS,
     load_demo_shops,
     parse_opening_hours,
     read_catalog,
+    read_offers,
 )
 from app.services.shop_qr import build_scan_url
 from app.services.tidy_demo import TidyReport, tidy_demo
@@ -74,12 +77,32 @@ async def test_preview_writes_nothing_and_apply_is_quiet_the_second_time(db_sess
     assert len(scoring) == 3
     assert all(shop.qr_code for shop in scoring)
     assert all(shop.qr_code is None for shop in quiet)
-    promo_count = await db_session.scalar(
-        select(func.count())
-        .select_from(Promotion)
-        .where(Promotion.shop_id.in_([shop.id for shop in active]), Promotion.active.is_(True))
-    )
-    assert promo_count == 10
+    offers = read_offers({shop.name for shop in active})
+    assert offers is not None
+    by_shop = {shop.name: shop for shop in active}
+    for shop in active:
+        wanted = [offer for offer in offers if offer["comercio"] == shop.name]
+        stored = list(
+            (
+                await db_session.execute(
+                    select(Promotion).where(
+                        Promotion.shop_id == shop.id, Promotion.active.is_(True)
+                    )
+                )
+            ).scalars().all()
+        )
+        assert len(stored) == len(wanted)
+        for offer in wanted:
+            promo = next(row for row in stored if row.title == offer["titulo_ca"])
+            assert promo.type == offer["tipo"]
+            assert promo.label_i18n == {
+                "ca": offer["etiqueta_ca"],
+                "es": offer["etiqueta_es"],
+                "en": offer["etiqueta_en"],
+            }
+            assert promo.title_i18n["es"] == offer["titulo_es"]
+            assert promo.detail_i18n["en"] == offer["texto_en"]
+    assert by_shop
     assert (
         await db_session.scalar(select(Shop.status).where(Shop.id == old_id))
         == "inactive"
@@ -163,3 +186,141 @@ async def test_tidy_still_leaves_a_real_shop_alone(db_session):
     await db_session.commit()
     kept = await db_session.get(Shop, shop_id)
     assert kept is not None and kept.status == "active" and kept.qr_code is None
+
+
+def _offer_file(path, rows: list[str]) -> None:
+    header = (
+        "comercio,tipo,etiqueta_ca,etiqueta_es,etiqueta_en,"
+        "titulo_ca,titulo_es,titulo_en,texto_ca,texto_es,texto_en\n"
+    )
+    path.write_text(header + "".join(rows), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_an_old_offer_is_switched_off_and_a_known_title_keeps_its_id(
+    db_session,
+):
+    demo = await ensure_demo_town(db_session)
+    await load_demo_shops(db_session, demo, apply=True, report=TidyReport())
+    await db_session.commit()
+    offers = read_offers({row["nombre"] for row in read_catalog()})
+    assert offers
+    sample = offers[0]
+    shop = (
+        await db_session.execute(
+            select(Shop).where(Shop.town_id == demo.id, Shop.name == sample["comercio"])
+        )
+    ).scalar_one()
+    known = (
+        await db_session.execute(
+            select(Promotion).where(
+                Promotion.shop_id == shop.id, Promotion.title == sample["titulo_ca"]
+            )
+        )
+    ).scalar_one()
+    known_id = known.id
+    other_type = "gift" if sample["tipo"] != "gift" else "discount"
+    known.type = other_type
+    old = Promotion(
+        shop_id=shop.id,
+        type="special_price",
+        title="Oferta que ya no está",
+        label="vieja",
+        active=True,
+        is_fake=True,
+    )
+    db_session.add(old)
+    await db_session.commit()
+    old_id = old.id
+
+    preview = TidyReport()
+    await load_demo_shops(db_session, demo, apply=False, report=preview)
+    await db_session.rollback()
+    demo = await ensure_demo_town(db_session)
+    assert any(line.startswith("actualizar oferta de ") for line in preview.changes)
+    assert any(line.startswith("apagar oferta de ") for line in preview.changes)
+    assert (
+        await db_session.scalar(select(Promotion.type).where(Promotion.id == known_id))
+        == other_type
+    )
+    assert (
+        await db_session.scalar(select(Promotion.active).where(Promotion.id == old_id))
+        is True
+    )
+
+    done = TidyReport()
+    await load_demo_shops(db_session, demo, apply=True, report=done)
+    await db_session.commit()
+    kept = await db_session.get(Promotion, known_id)
+    retired = await db_session.get(Promotion, old_id)
+    assert kept is not None and kept.id == known_id and kept.type == sample["tipo"]
+    assert retired is not None and retired.active is False
+    again = TidyReport()
+    await load_demo_shops(db_session, demo, apply=True, report=again)
+    assert again.changes == []
+
+
+@pytest.mark.asyncio
+async def test_a_bad_offers_file_writes_nothing_and_a_missing_one_leaves_them(
+    db_session, monkeypatch, tmp_path
+):
+    demo = await ensure_demo_town(db_session)
+    name = read_catalog()[0]["nombre"]
+    shop = Shop(
+        town_id=demo.id,
+        name=name,
+        status="active",
+        is_fake=True,
+        contact_email="",
+    )
+    db_session.add(shop)
+    await db_session.flush()
+    old = Promotion(
+        shop_id=shop.id,
+        type="special_price",
+        title="Oferta que ya no está",
+        label="vieja",
+        active=True,
+        is_fake=True,
+    )
+    db_session.add(old)
+    await db_session.commit()
+    old_id = old.id
+    shop_count = await db_session.scalar(select(func.count()).select_from(Shop))
+
+    name = read_catalog()[0]["nombre"]
+    bad = tmp_path / "mal.csv"
+    _offer_file(bad, [f"{name},regalo,a,a,a,t,t,t,x,x,x\n"])
+    monkeypatch.setattr("app.services.demo_catalog._OFFERS", bad)
+    with pytest.raises(OfferCsvError, match="fila 2"):
+        await load_demo_shops(db_session, demo, apply=True, report=TidyReport())
+    await db_session.rollback()
+    demo = await ensure_demo_town(db_session)
+    assert await db_session.scalar(select(func.count()).select_from(Shop)) == shop_count
+    assert (
+        await db_session.scalar(select(Promotion.active).where(Promotion.id == old_id))
+        is True
+    )
+
+    unknown_shop = tmp_path / "ajeno.csv"
+    _offer_file(
+        unknown_shop,
+        ["Comercio Ajeno,gift,a,a,a,Titulo,Titulo,Title,texto,texto,text\n"],
+    )
+    monkeypatch.setattr("app.services.demo_catalog._OFFERS", unknown_shop)
+    with pytest.raises(OfferCsvError, match="fila 2"):
+        await load_demo_shops(db_session, demo, apply=True, report=TidyReport())
+    await db_session.rollback()
+    demo = await ensure_demo_town(db_session)
+    assert await db_session.scalar(select(func.count()).select_from(Shop)) == shop_count
+
+    monkeypatch.setattr("app.services.demo_catalog._OFFERS", tmp_path / "no-esta.csv")
+    report = TidyReport()
+    await load_demo_shops(db_session, demo, apply=True, report=report)
+    await db_session.commit()
+    assert any("no se tocan las ofertas" in line for line in report.notes)
+    assert (
+        await db_session.scalar(select(Promotion.active).where(Promotion.id == old_id))
+        is True
+    )
+    assert _OFFERS.name == "ofertas-demo.csv"

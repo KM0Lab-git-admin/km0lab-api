@@ -1,7 +1,7 @@
 """The ten demonstration businesses, loaded by the tidy script.
 
 Recognised by exact name inside Demo KM0. A second pass updates texts
-and the promotion and does not create another row. Real shops
+and the offers and does not create another row. Real shops
 (``is_fake=False``) are never read.
 """
 
@@ -30,7 +30,27 @@ DEMO_SCORING_SHOPS: tuple[str, ...] = (
 
 _MEDIA = Path(__file__).resolve().parents[2] / "scripts" / "seed_media"
 _CSV = _MEDIA / "comercios-demo.csv"
+_OFFERS = _MEDIA / "ofertas-demo.csv"
 _LOGOS = _MEDIA / "demo-shops"
+
+_OFFER_TYPES = frozenset({"discount", "two_for_one", "gift", "special_price"})
+_OFFER_COLUMNS = (
+    "comercio",
+    "tipo",
+    "etiqueta_ca",
+    "etiqueta_es",
+    "etiqueta_en",
+    "titulo_ca",
+    "titulo_es",
+    "titulo_en",
+    "texto_ca",
+    "texto_es",
+    "texto_en",
+)
+
+
+class OfferCsvError(ValueError):
+    """The offers file cannot be loaded. The message names the row."""
 
 _DAY_CODE = {
     "dl": "monday",
@@ -107,12 +127,61 @@ def read_catalog() -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def read_offers(shop_names: set[str]) -> list[dict[str, str]] | None:
+    """Offers of the ten shops, or None when the file is missing or empty.
+
+    Validates the whole file before the caller writes anything. ``None``
+    means the loader must leave every promotion untouched.
+    """
+    if not _OFFERS.is_file():
+        return None
+    with _OFFERS.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+    if not rows:
+        return None
+    seen: set[tuple[str, str]] = set()
+    cleaned: list[dict[str, str]] = []
+    for index, raw in enumerate(rows, start=2):
+        row = {key: (raw.get(key) or "").strip() for key in _OFFER_COLUMNS}
+        if any(not row[key] for key in _OFFER_COLUMNS):
+            raise OfferCsvError(f"fila {index}: hay una celda vacía")
+        if row["comercio"] not in shop_names:
+            raise OfferCsvError(
+                f"fila {index}: el comercio no es uno de los 10 ({row['comercio']})"
+            )
+        if row["tipo"] not in _OFFER_TYPES:
+            raise OfferCsvError(f"fila {index}: tipo desconocido ({row['tipo']})")
+        for lang in ("ca", "es", "en"):
+            if len(row[f"etiqueta_{lang}"]) > 80:
+                raise OfferCsvError(f"fila {index}: la etiqueta no cabe")
+            if len(row[f"titulo_{lang}"]) > 200:
+                raise OfferCsvError(f"fila {index}: el título no cabe")
+        key = (row["comercio"], row["titulo_ca"])
+        if key in seen:
+            raise OfferCsvError(
+                f"fila {index}: se repite el título en {row['comercio']}"
+            )
+        seen.add(key)
+        cleaned.append(row)
+    return cleaned
+
+
 async def load_demo_shops(db: AsyncSession, demo: Town, *, apply: bool, report) -> None:
     rows = read_catalog()
     if not rows:
         report.notes.append(f"No está el CSV de los 10 negocios ({_CSV.name}).")
         return
     names = [row["nombre"].strip() for row in rows]
+    offers = read_offers(set(names))
+    if offers is None:
+        report.notes.append(
+            f"No está el CSV de ofertas ({_OFFERS.name}) o está vacío: no se tocan las ofertas."
+        )
+    by_shop: dict[str, list[dict[str, str]]] = {name: [] for name in names}
+    if offers is not None:
+        for offer in offers:
+            by_shop[offer["comercio"]].append(offer)
     existing = {
         shop.name: shop
         for shop in (
@@ -123,7 +192,11 @@ async def load_demo_shops(db: AsyncSession, demo: Town, *, apply: bool, report) 
         if shop.name in names
     }
     for row in rows:
-        await _upsert_shop(db, demo, row, existing.get(row["nombre"].strip()), apply, report)
+        name = row["nombre"].strip()
+        shop_offers = None if offers is None else by_shop[name]
+        await _upsert_shop(
+            db, demo, row, existing.get(name), apply, report, shop_offers
+        )
     await _hide_the_rest(db, demo.id, set(names), apply, report)
     await _print_table(db, demo.id, names, report)
     report.notes.append("Logotipos: se cargan los ficheros que hay en demo-shops.")
@@ -136,6 +209,7 @@ async def _upsert_shop(
     shop: Shop | None,
     apply: bool,
     report,
+    offers: list[dict[str, str]] | None,
 ) -> None:
     name = row["nombre"].strip()
     hours = parse_opening_hours(row["horario"].strip())
@@ -162,6 +236,14 @@ async def _upsert_shop(
     if shop is None:
         report.changes.append(f"crear negocio de demo: {name}")
         if not apply:
+            if offers is not None:
+                report.changes.append(
+                    f"crear {len(offers)} oferta(s) de {name}"
+                )
+                for offer in offers:
+                    report.changes.append(
+                        f"crear oferta de {name}: {offer['titulo_ca']}"
+                    )
             return
         shop = Shop(
             town_id=demo.id,
@@ -181,9 +263,8 @@ async def _upsert_shop(
                 _apply_fields(shop, wanted)
         else:
             report.unchanged.append(f"negocio de demo: {name}")
-        if not apply:
-            return
-    await _upsert_promo(db, shop, row, apply, report)
+    if offers is not None:
+        await _upsert_promo(db, shop, offers, apply, report)
     await _sync_qr(db, shop, scoring, apply, report)
     await _sync_logo(db, shop, apply, report)
 
@@ -200,63 +281,98 @@ def _apply_fields(shop: Shop, wanted: dict) -> bool:
     return dirty
 
 
+def _offer_wanted(offer: dict[str, str]) -> dict:
+    label = offer["etiqueta_ca"]
+    title = offer["titulo_ca"]
+    detail = offer["texto_ca"]
+    return {
+        "type": offer["tipo"],
+        "label": label,
+        "title": title,
+        "detail": detail,
+        "label_i18n": {
+            "ca": label,
+            "es": offer["etiqueta_es"],
+            "en": offer["etiqueta_en"],
+        },
+        "title_i18n": {
+            "ca": title,
+            "es": offer["titulo_es"],
+            "en": offer["titulo_en"],
+        },
+        "detail_i18n": {
+            "ca": detail,
+            "es": offer["texto_es"],
+            "en": offer["texto_en"],
+        },
+        "i18n_source_lang": "ca",
+        "is_fake": True,
+        "active": True,
+    }
+
+
+def _offer_matches(promo: Promotion, wanted: dict) -> bool:
+    return all(getattr(promo, key) == value for key, value in wanted.items())
+
+
 async def _upsert_promo(
-    db: AsyncSession, shop: Shop, row: dict[str, str], apply: bool, report
+    db: AsyncSession,
+    shop: Shop,
+    offers: list[dict[str, str]],
+    apply: bool,
+    report,
 ) -> None:
-    title_ca = row["promo_titulo_ca"].strip()
-    title_es = row["promo_titulo_es"].strip()
-    text_ca = row["promo_texto_ca"].strip()
-    text_es = row["promo_texto_es"].strip()
     promos = list(
         (
-            await db.execute(select(Promotion).where(Promotion.shop_id == shop.id))
+            await db.execute(
+                select(Promotion)
+                .where(Promotion.shop_id == shop.id)
+                .order_by(Promotion.id)
+            )
         ).scalars().all()
     )
-    primary = promos[0] if promos else None
-    same = (
-        primary is not None
-        and primary.active
-        and primary.title == title_ca
-        and primary.detail == text_ca
-        and primary.title_i18n == {"ca": title_ca, "es": title_es}
-        and primary.detail_i18n == {"ca": text_ca, "es": text_es}
-        and all(not extra.active for extra in promos[1:])
-    )
-    if same:
-        report.unchanged.append(f"promoción de {shop.name}")
-        return
-    report.changes.append(f"promoción de {shop.name}")
-    if not apply:
-        return
-    if primary is None:
-        primary = Promotion(
-            shop_id=shop.id,
-            type="special_price",
-            title=title_ca,
-            detail=text_ca,
-            label=title_ca,
-            active=True,
-            is_fake=True,
-            i18n_source_lang="ca",
-            title_i18n={"ca": title_ca, "es": title_es},
-            detail_i18n={"ca": text_ca, "es": text_es},
-            label_i18n={"ca": title_ca, "es": title_es},
-        )
-        db.add(primary)
-    else:
-        primary.type = "special_price"
-        primary.title = title_ca
-        primary.detail = text_ca
-        primary.label = title_ca
-        primary.active = True
-        primary.is_fake = True
-        primary.i18n_source_lang = "ca"
-        primary.title_i18n = {"ca": title_ca, "es": title_es}
-        primary.detail_i18n = {"ca": text_ca, "es": text_es}
-        primary.label_i18n = {"ca": title_ca, "es": title_es}
-    for extra in promos[1:]:
-        extra.active = False
-    await db.flush()
+    by_title: dict[str, list[Promotion]] = {}
+    for promo in promos:
+        by_title.setdefault(promo.title, []).append(promo)
+
+    dirty = False
+    for offer in offers:
+        title = offer["titulo_ca"]
+        wanted = _offer_wanted(offer)
+        matches = by_title.get(title, [])
+        primary = matches[0] if matches else None
+        for extra in matches[1:]:
+            if extra.active:
+                report.changes.append(f"apagar oferta de {shop.name}: {extra.title}")
+                dirty = True
+                if apply:
+                    extra.active = False
+        if primary is None:
+            report.changes.append(f"crear oferta de {shop.name}: {title}")
+            dirty = True
+            if apply:
+                db.add(Promotion(shop_id=shop.id, **wanted))
+            continue
+        if not _offer_matches(primary, wanted):
+            report.changes.append(f"actualizar oferta de {shop.name}: {title}")
+            dirty = True
+            if apply:
+                for key, value in wanted.items():
+                    setattr(primary, key, value)
+
+    wanted_titles = {offer["titulo_ca"] for offer in offers}
+    for promo in promos:
+        if promo.title in wanted_titles or not promo.active:
+            continue
+        report.changes.append(f"apagar oferta de {shop.name}: {promo.title}")
+        dirty = True
+        if apply:
+            promo.active = False
+
+    if not dirty:
+        report.unchanged.append(f"ofertas de {shop.name}")
+    elif apply:
+        await db.flush()
 
 
 async def _sync_qr(

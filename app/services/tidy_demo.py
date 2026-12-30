@@ -297,6 +297,16 @@ async def _merchant_panel(db, town_id: str, apply: bool, report: TidyReport) -> 
                 "No caben cuatro vales sin dejar a un vecino en negativo."
             )
 
+    from app.services.demo_catalog import read_catalog
+
+    catalog_names = {row["nombre"].strip() for row in read_catalog()}
+    if shop.name in catalog_names:
+        report.unchanged.append(f"ofertas del catálogo de demo: {shop.name}")
+    else:
+        await _seed_merchant_promos(db, shop, apply, report)
+
+
+async def _seed_merchant_promos(db, shop: Shop, apply: bool, report: TidyReport) -> None:
     promos = list(
         (
             await db.execute(select(Promotion).where(Promotion.shop_id == shop.id))

@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from app.demo import DEMO_MERCHANT_EMAIL, DEMO_RESIDENT_EMAIL
 from app.models import PointsTransaction, Promotion, QrScan, Redemption, Reward, Shop, User
 from app.roles import flags_from_roles
+from app.services.demo_catalog import read_catalog, read_offers
 from app.services.tidy_demo import tidy_demo
 from app.services.towns import ensure_demo_town
 from tests._municipalities import single_town
@@ -215,3 +216,44 @@ async def test_apply_allocates_a_code_when_the_fixed_one_is_taken(db_session):
     assert len(codes) == 4
     assert len(set(codes)) == 4
     assert "80000" not in codes
+
+
+async def test_a_catalog_shop_keeps_every_offer_and_the_next_pass_is_quiet(
+    db_session,
+):
+    demo = await ensure_demo_town(db_session)
+    catalog = read_catalog()
+    name = catalog[0]["nombre"]
+    shop = await _shop(db_session, demo.id, name, fake=True)
+    merchant = await _person(
+        db_session, DEMO_MERCHANT_EMAIL, "00000", roles=["resident", "merchant"]
+    )
+    merchant.shop_id = shop.id
+    await db_session.commit()
+
+    done = await tidy_demo(db_session, apply=True)
+    await db_session.commit()
+    offers = [
+        offer
+        for offer in (read_offers({row["nombre"] for row in catalog}) or [])
+        if offer["comercio"] == name
+    ]
+    stored = list(
+        (
+            await db_session.execute(
+                select(Promotion).where(Promotion.shop_id == shop.id)
+            )
+        ).scalars().all()
+    )
+    by_title = {promo.title: promo for promo in stored}
+    assert offers
+    for offer in offers:
+        promo = by_title[offer["titulo_ca"]]
+        assert promo.active is True
+        assert promo.type == offer["tipo"]
+    assert not any("promoción" in line for line in done.changes)
+
+    again = await tidy_demo(db_session, apply=True)
+    assert not any(
+        "oferta" in line or "promoción" in line for line in again.changes
+    )
