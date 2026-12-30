@@ -1,6 +1,6 @@
 """Merchant promotions CRUD."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +11,17 @@ from app.deps import resolve_acting_shop
 from app.models import Promotion, Shop, Town, User
 from app.schemas import PromotionCreate, PromotionOut, PromotionUpdate
 from app.services.i18n_fields import apply_text_i18n
+from app.services.media_http import media_bytes_response, media_not_found_response
+from app.services.promotion_images import (
+    drop_image_if_text_changed,
+    generate_promotion_image,
+    text_fingerprint,
+)
+from app.services.promotion_media import (
+    get_promotion_media,
+    media_index,
+    media_public_path,
+)
 from app.services.towns import get_postal_code
 
 router = APIRouter(prefix="/promotions", tags=["promotions"])
@@ -20,7 +31,12 @@ def _label_for(type_: str, title: str) -> str:
     return title[:40] if title else type_
 
 
-def _resolve_out(promo: Promotion, lang: str, fallback_lang: str) -> PromotionOut:
+def _resolve_out(
+    promo: Promotion,
+    lang: str,
+    fallback_lang: str,
+    version: str | None = None,
+) -> PromotionOut:
     out = PromotionOut.model_validate(promo)
     out.label = (
         resolve_i18n(promo.label_i18n, lang, fallback_lang, legacy=promo.label) or ""
@@ -34,7 +50,33 @@ def _resolve_out(promo: Promotion, lang: str, fallback_lang: str) -> PromotionOu
     out.conditions = resolve_i18n(
         promo.conditions_i18n, lang, fallback_lang, legacy=promo.conditions
     )
+    if version:
+        out.image_url = media_public_path(promo.id, version)
+        out.has_image = True
+    else:
+        out.image_url = None
+        out.has_image = False
     return out
+
+
+async def _outs(
+    db: AsyncSession,
+    rows: list[Promotion],
+    lang: str,
+    fallback_lang: str,
+) -> list[PromotionOut]:
+    versions = await media_index(db, [row.id for row in rows])
+    return [
+        _resolve_out(row, lang, fallback_lang, versions.get(row.id))
+        for row in rows
+    ]
+
+
+async def _one_out(
+    db: AsyncSession, promo: Promotion, lang: str, fallback_lang: str
+) -> PromotionOut:
+    versions = await media_index(db, [promo.id])
+    return _resolve_out(promo, lang, fallback_lang, versions.get(promo.id))
 
 
 async def _town_default_lang(db: AsyncSession, shop_id: str) -> str:
@@ -161,7 +203,7 @@ async def list_promotions_public(
             .order_by(Promotion.created_at.desc())
         )
     ).scalars().all()
-    return [_resolve_out(p, resolved, fallback) for p in rows]
+    return await _outs(db, list(rows), resolved, fallback)
 
 
 @router.get("", response_model=list[PromotionOut])
@@ -182,12 +224,13 @@ async def list_promotions(
     ).scalars().all()
     fallback = await _town_default_lang(db, shop.id)
     resolved = normalize_lang(lang) if lang else fallback
-    return [_resolve_out(p, resolved, fallback) for p in rows]
+    return await _outs(db, list(rows), resolved, fallback)
 
 
 @router.post("", response_model=PromotionOut, status_code=status.HTTP_201_CREATED)
 async def create_promotion(
     payload: PromotionCreate,
+    background: BackgroundTasks,
     shop: Shop = Depends(resolve_acting_shop),
     db: AsyncSession = Depends(get_db),
 ):
@@ -224,13 +267,15 @@ async def create_promotion(
     db.add(promo)
     await db.commit()
     await db.refresh(promo)
-    return _resolve_out(promo, default_lang, default_lang)
+    background.add_task(generate_promotion_image, promo.id)
+    return await _one_out(db, promo, default_lang, default_lang)
 
 
 @router.patch("/{promo_id}", response_model=PromotionOut)
 async def update_promotion(
     promo_id: str,
     payload: PromotionUpdate,
+    background: BackgroundTasks,
     shop: Shop = Depends(resolve_acting_shop),
     db: AsyncSession = Depends(get_db),
 ):
@@ -238,6 +283,7 @@ async def update_promotion(
     if not promo or promo.shop_id != shop.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Promotion not found")
     default_lang = await _town_default_lang(db, shop.id)
+    before = text_fingerprint(promo)
     data = payload.model_dump(exclude_unset=True)
     label = data.pop("label", None)
     title = data.pop("title", None)
@@ -277,9 +323,35 @@ async def update_promotion(
             i18n_source_lang=i18n_source_lang or promo.i18n_source_lang,
             default_lang=default_lang,
         )
+    regenerate = await drop_image_if_text_changed(db, promo, before)
     await db.commit()
     await db.refresh(promo)
-    return _resolve_out(promo, default_lang, default_lang)
+    if regenerate:
+        background.add_task(generate_promotion_image, promo.id)
+    return await _one_out(db, promo, default_lang, default_lang)
+
+
+@router.api_route("/{promo_id}/media", methods=["GET", "HEAD"])
+async def download_promotion_media(
+    promo_id: str,
+    v: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve the offer image (public so <img src> works without auth)."""
+    row = await get_promotion_media(db, promo_id)
+    if not row:
+        return media_not_found_response()
+    cache = (
+        "public, max-age=31536000, immutable"
+        if v
+        else "no-store"
+    )
+    return media_bytes_response(
+        row.data,
+        row.content_type,
+        cache=cache,
+        byte_size=row.byte_size,
+    )
 
 
 @router.delete("/{promo_id}", status_code=status.HTTP_204_NO_CONTENT)

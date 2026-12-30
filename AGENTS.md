@@ -215,6 +215,15 @@ Quien usa la App o el panel **no vuelve a identificarse**
 - Una credencial emitida antes de existir el contador vale como 0: nadie
   sale al publicar esto.
 
+## Imágenes de las ofertas
+
+Las imágenes de las ofertas las genera la API (`app/services/image_gen.py`
+y `app/services/promotion_images.py`). El comercio no las sube. El estilo
+vive en la constante `IMAGE_STYLE`: ahora es foto editorial, para que no
+se confunda con el logotipo plano del comercio. Cambiar de estilo es
+tocar solo esa constante. Las que falten se rellenan con
+`python -m scripts.generate_images` (sin `--apply` solo enseña).
+
 ## Catálogo de premios
 
 El catálogo es **uno y el mismo para todos los municipios**. Se edita en un

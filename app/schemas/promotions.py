@@ -22,6 +22,8 @@ class PromotionOut(BaseModel):
     conditions: str | None
     active: bool
     is_fake: bool = False
+    image_url: str | None = None
+    has_image: bool = False
     created_at: datetime
     updated_at: datetime
 

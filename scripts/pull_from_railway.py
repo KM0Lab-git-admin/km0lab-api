@@ -4,7 +4,7 @@ Flujo Railway -> local (NUNCA escribe en Railway). Pensado para probar en
 local cambios del Back Office con datos reales de UAT.
 
 Ámbito de la población (town): towns, town_media, town_postal_codes, shops
-(+ shop_media, promotions), point_actions, rewards (+ reward_media,
+(+ shop_media, promotions, promotion_media), point_actions, rewards (+ reward_media,
 reward_shops), users (por CP de la población o tienda de la población),
 shop_payments, redemptions (+ redemption_events), points_transactions,
 qr_scans y el catálogo global shop_categories.
@@ -154,6 +154,10 @@ def read_scope(src, town_id: str) -> dict[str, list[dict]]:
         src, f"SELECT * FROM shop_media WHERE {shop_in}", shop_params)
     scope["promotions"] = fetch_all(
         src, f"SELECT * FROM promotions WHERE {shop_in}", shop_params)
+    promo_ids = {p["id"] for p in scope["promotions"]}
+    promo_in, promo_params = _in_clause("promotion_id", promo_ids)
+    scope["promotion_media"] = fetch_all(
+        src, f"SELECT * FROM promotion_media WHERE {promo_in}", promo_params)
     scope["point_actions"] = fetch_all(
         src, "SELECT * FROM point_actions WHERE town_id=%s", (town_id,))
 
@@ -249,6 +253,11 @@ def delete_scope(dst, town_id: str) -> dict[str, int]:
     _delete("rewards", "DELETE FROM rewards WHERE town_id=%s", (town_id,))
     _delete("point_actions", "DELETE FROM point_actions WHERE town_id=%s",
             (town_id,))
+    promo_ids = fetch_ids(
+        dst, f"SELECT id FROM promotions WHERE {shop_in}", "id", shop_params)
+    promo_in, promo_params = _in_clause("promotion_id", promo_ids)
+    _delete("promotion_media",
+            f"DELETE FROM promotion_media WHERE {promo_in}", promo_params)
     _delete("promotions", f"DELETE FROM promotions WHERE {shop_in}", shop_params)
     _delete("shop_media", f"DELETE FROM shop_media WHERE {shop_in}", shop_params)
     _delete("shop_payments", "DELETE FROM shop_payments WHERE town_id=%s",
@@ -270,7 +279,7 @@ def delete_scope(dst, town_id: str) -> dict[str, int]:
 
 INSERT_ORDER = [
     "towns", "town_postal_codes", "town_media", "shop_categories",
-    "shops", "shop_media", "promotions", "point_actions",
+    "shops", "shop_media", "promotions", "promotion_media", "point_actions",
     "rewards", "reward_media", "reward_shops", "users",
     "shop_payments", "redemptions", "redemption_events",
     "points_transactions", "qr_scans",

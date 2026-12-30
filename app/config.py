@@ -104,6 +104,14 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_translate_model: str = "gpt-4o-mini"
 
+    # Offer and catalog-reward images (app/services/image_gen.py).
+    image_gen_enabled: bool = True
+    image_gen_model: str = "gpt-image-2.6-flare"
+    image_gen_quality: str = "low"
+    image_gen_size: str = "1536x1024"
+    image_gen_max_bytes: int = 409600
+    image_gen_max_per_day: int = 50
+
     @property
     def database_url(self) -> str:
         return (

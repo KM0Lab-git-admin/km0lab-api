@@ -27,6 +27,18 @@ def _forget_public_towns():
     public_towns.invalidate()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_image_gen(monkeypatch):
+    """No test may call OpenAI, even if the local .env has a key."""
+    from app.config import get_settings
+    from app.services.image_gen import reset_daily_counter
+
+    monkeypatch.setattr(get_settings(), "image_gen_enabled", False)
+    reset_daily_counter()
+    yield
+    reset_daily_counter()
+
+
 @pytest_asyncio.fixture
 async def engine():
     eng = create_async_engine(
@@ -75,6 +87,7 @@ async def client(engine, monkeypatch):
     monkeypatch.setattr("app.api.auth.send_otp_email", fake_send_otp)
 
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("app.db.SessionLocal", session_maker)
 
     async def override_get_db():
         async with session_maker() as session:

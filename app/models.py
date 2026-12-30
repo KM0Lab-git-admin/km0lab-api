@@ -494,6 +494,32 @@ class Promotion(Base):
     )
 
 
+class PromotionMedia(Base):
+    """Binary image for one promotion (MySQL LONGBLOB)."""
+
+    __tablename__ = "promotion_media"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    promotion_id: Mapped[str] = mapped_column(
+        String(32),
+        ForeignKey("promotions.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+    )
+    content_type: Mapped[str] = mapped_column(String(64))
+    data: Mapped[bytes] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB(), "mysql"),
+        nullable=False,
+    )
+    byte_size: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
 # ── Point actions & rewards ───────────────────────────────────────────
 
 

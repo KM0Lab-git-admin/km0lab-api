@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.catalog.shop_categories import DEFAULT_SHOP_CATEGORY_EMOJIS
 from app.models import Promotion, Shop, ShopMedia, Town
 from app.schemas.opening_hours import OpeningHours
+from app.services.promotion_media import delete_promotion_media
 from app.services.shop_qr import build_scan_url, ensure_shop_qr
 
 # The three that award points when scanned. The other seven are visible
@@ -357,8 +358,15 @@ async def _upsert_promo(
             report.changes.append(f"actualizar oferta de {shop.name}: {title}")
             dirty = True
             if apply:
+                text_changed = (
+                    primary.type != wanted["type"]
+                    or primary.title != wanted["title"]
+                    or primary.detail != wanted["detail"]
+                )
                 for key, value in wanted.items():
                     setattr(primary, key, value)
+                if text_changed:
+                    await delete_promotion_media(db, promotion_id=primary.id)
 
     wanted_titles = {offer["titulo_ca"] for offer in offers}
     for promo in promos:

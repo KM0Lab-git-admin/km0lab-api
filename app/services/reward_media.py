@@ -54,22 +54,13 @@ async def get_reward_media(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-async def upsert_reward_media(
+async def upsert_reward_media_bytes(
     db: AsyncSession,
     *,
     reward_id: str,
-    upload: UploadFile,
+    data: bytes,
+    content_type: str = "image/jpeg",
 ) -> RewardMedia:
-    content_type = (upload.content_type or "").split(";")[0].strip().lower()
-    if content_type == "image/jpg":
-        content_type = "image/jpeg"
-    if content_type not in ALLOWED_CONTENT_TYPES:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="Only JPEG, PNG or WebP images are allowed",
-        )
-
-    data = await upload.read()
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Empty file")
     if len(data) > MAX_BYTES:
@@ -77,7 +68,6 @@ async def upsert_reward_media(
             status.HTTP_400_BAD_REQUEST,
             detail=f"File too large (max {MAX_BYTES // (1024 * 1024)} MB)",
         )
-
     existing = await get_reward_media(db, reward_id)
     if existing:
         existing.content_type = content_type
@@ -101,6 +91,27 @@ async def upsert_reward_media(
     await db.flush()
     await _load_version_timestamps(db, row)
     return row
+
+
+async def upsert_reward_media(
+    db: AsyncSession,
+    *,
+    reward_id: str,
+    upload: UploadFile,
+) -> RewardMedia:
+    content_type = (upload.content_type or "").split(";")[0].strip().lower()
+    if content_type == "image/jpg":
+        content_type = "image/jpeg"
+    if content_type not in ALLOWED_CONTENT_TYPES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="Only JPEG, PNG or WebP images are allowed",
+        )
+
+    data = await upload.read()
+    return await upsert_reward_media_bytes(
+        db, reward_id=reward_id, data=data, content_type=content_type
+    )
 
 
 async def _load_version_timestamps(db: AsyncSession, row: RewardMedia) -> None:
